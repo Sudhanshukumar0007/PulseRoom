@@ -19,6 +19,8 @@
       display: flex;
       flex-direction: column;
       height: 100%;
+      transition: transform .25s ease;
+      z-index: 200;
     }
 
     .sidebar-header {
@@ -127,6 +129,7 @@
       gap: 12px;
       text-align: center;
       padding: 24px;
+      position: relative;
     }
     #no-room .no-room-icon { font-size: 48px; margin-bottom: 4px; opacity: .5; }
     #no-room h2 { font-size: 16px; font-weight: 500; color: var(--text-2); }
@@ -134,6 +137,33 @@
 
     /* chat panel */
     #chat-panel { flex: 1; display: flex; flex-direction: column; height: 100%; overflow: hidden; }
+
+    /* ── Hamburger ────────────────────────────────────────────────── */
+    #btn-hamburger {
+      display: none;
+      background: none;
+      border: none;
+      cursor: pointer;
+      color: var(--text-2);
+      font-size: 20px;
+      padding: 4px 6px;
+      border-radius: 7px;
+      transition: var(--trans);
+      flex-shrink: 0;
+      line-height: 1;
+    }
+    #btn-hamburger:hover { background: var(--bg-3); color: var(--text); }
+
+    /* Sidebar backdrop (mobile) */
+    #sidebar-backdrop {
+      display: none;
+      position: fixed;
+      inset: 0;
+      background: rgba(0,0,0,.55);
+      backdrop-filter: blur(2px);
+      z-index: 190;
+      animation: fadeIn .2s ease;
+    }
 
     .chat-header {
       padding: 14px 20px;
@@ -358,10 +388,87 @@
       text-align: center;
       flex-shrink: 0;
     }
+
+    /* ── Mobile breakpoints ───────────────────────────────────────── */
+    @media (max-width: 640px) {
+      /* Sidebar becomes a slide-in drawer */
+      #sidebar {
+        position: fixed;
+        top: 0; left: 0;
+        height: 100%;
+        transform: translateX(-100%);
+        box-shadow: 4px 0 24px rgba(0,0,0,.5);
+      }
+      #sidebar.open {
+        transform: translateX(0);
+      }
+      #sidebar-backdrop.open {
+        display: block;
+      }
+
+      /* Hamburger visible */
+      #btn-hamburger { display: inline-flex; align-items: center; }
+
+      /* Main takes full width */
+      #main { width: 100%; }
+
+      /* Tighter chat header */
+      .chat-header { padding: 10px 12px; gap: 8px; }
+      .chat-header-hash { font-size: 15px; }
+      .chat-header-name { font-size: 13px; }
+
+      /* Hide share text label on very small screens, keep icon */
+      .share-btn-text { display: none; }
+
+      /* Share popover: full width, positioned below header */
+      .share-popover {
+        right: auto;
+        left: 0;
+        width: calc(100vw - 24px);
+        max-width: 340px;
+      }
+
+      /* Status label text hidden; keep dot */
+      #status-label { display: none; }
+      .chat-header-status { gap: 0; }
+
+      /* Messages padding */
+      #messages { padding: 12px; }
+
+      /* Typing */
+      #typing-indicator { padding: 0 12px; }
+
+      /* Input bar */
+      .chat-input-bar { padding: 8px 10px 10px; gap: 8px; }
+      #msg-input { font-size: 14px; padding: 9px 12px; }
+
+      /* Toast: full-width at bottom */
+      #toast-container { left: 12px; right: 12px; bottom: 16px; }
+      .toast { max-width: 100%; }
+
+      /* No-room placeholder */
+      #no-room { padding: 60px 16px 16px; }
+      #no-room .no-room-icon { font-size: 36px; }
+      #no-room h2 { font-size: 14px; }
+      #no-room p  { font-size: 12px; }
+      #btn-hamburger-noroom { display: inline-flex !important; align-items: center; }
+
+      /* Sidebar sidebar-header: keep readable */
+      .sidebar-header { padding: 12px 12px 10px; }
+      .user-pill { padding: 6px 8px; }
+    }
+
+    @media (max-width: 380px) {
+      .share-btn { padding: 4px 7px; font-size: 10px; }
+      .chat-header-name { max-width: 100px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+    }
   </style>
 </head>
 <body>
-  <!-- ── Sidebar ─────────────────────────────────────────────────── -->
+  <!-- Sidebar backdrop for mobile -->
+  <div id="sidebar-backdrop" onclick="closeSidebar()"></div>
+
+  <!-- ── Sidebar ────────────────────────────────────────────────── -->
   <aside id="sidebar">
     <div class="sidebar-header">
       <div class="sidebar-logo">
@@ -394,6 +501,10 @@
   <main id="main">
     <!-- No room selected -->
     <div id="no-room">
+      <!-- Mobile-only top bar -->
+      <div style="position:absolute;top:0;left:0;right:0;padding:10px 14px;display:flex;align-items:center;gap:8px;" class="mobile-topbar">
+        <button id="btn-hamburger-noroom" onclick="openSidebar()" aria-label="Open menu" style="display:none;background:none;border:none;cursor:pointer;color:var(--text-2);font-size:20px;padding:4px 6px;border-radius:7px;transition:var(--trans);line-height:1;">☰</button>
+      </div>
       <div class="no-room-icon">💬</div>
       <h2>Pick a room to start chatting</h2>
       <p>Select a room from the sidebar, or create a new one to get started.</p>
@@ -402,11 +513,12 @@
     <!-- Chat panel (hidden until a room is selected) -->
     <div id="chat-panel" class="hidden">
       <div class="chat-header">
+        <button id="btn-hamburger" onclick="openSidebar()" aria-label="Open menu">☰</button>
         <span class="chat-header-hash">#</span>
         <span class="chat-header-name" id="chat-room-name">room-name</span>
         <div class="chat-header-right">
           <button class="share-btn" onclick="toggleSharePopover()" title="Share room ID">
-            🔗 Share Room
+            🔗 <span class="share-btn-text">Share Room</span>
           </button>
           <div id="share-popover" class="share-popover hidden">
             <div class="share-popover-label">Room ID — share this to invite others</div>
@@ -590,6 +702,8 @@
       document.getElementById('typing-indicator').textContent = '';
 
       connectWS(room.id);
+      // Close sidebar drawer on mobile after selecting a room
+      closeSidebar();
     }
 
     // ── WebSocket ─────────────────────────────────────────────────
@@ -873,11 +987,23 @@
       }
     }
 
-    // ── Sign out ─────────────────────────────────────────────
+    // ── Sign out ────────────────────────────────────────────────
     function signOut() {
       closeWS();
       localStorage.removeItem('pr_token');
       window.location.href = '/app/index.html';
+    }
+
+    // ── Mobile sidebar ─────────────────────────────────────────
+    function openSidebar() {
+      document.getElementById('sidebar').classList.add('open');
+      document.getElementById('sidebar-backdrop').classList.add('open');
+      document.body.style.overflow = 'hidden';
+    }
+    function closeSidebar() {
+      document.getElementById('sidebar').classList.remove('open');
+      document.getElementById('sidebar-backdrop').classList.remove('open');
+      document.body.style.overflow = '';
     }
 
     // ── Share popover ─────────────────────────────────────────

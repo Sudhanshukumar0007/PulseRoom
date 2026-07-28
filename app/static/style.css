@@ -136,3 +136,19 @@ html, body {
 @keyframes fadeIn  { from { opacity:0 } to { opacity:1 } }
 @keyframes slideUp { from { opacity:0; transform:translateY(10px) } to { opacity:1; transform:translateY(0) } }
 @keyframes pulse   { 0%,100% { opacity:.4 } 50% { opacity:1 } }
+
+/* ── Mobile shared ────────────────────────────────────────────────── */
+@media (max-width: 640px) {
+  /* Inputs: larger tap targets */
+  .input { font-size: 16px; } /* prevents iOS zoom on focus */
+
+  /* Modal: more padding from edges */
+  .modal { padding: 22px 18px 18px; }
+
+  /* Auth card: tighter padding on small phones */
+  .auth-card { padding: 24px 18px 20px; }
+
+  /* Buttons: better touch targets */
+  .btn { padding: 11px 18px; }
+  .btn-sm { padding: 9px 12px; }
+}
