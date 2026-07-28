@@ -2,13 +2,19 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>PulseRoom — Chat</title>
   <meta name="description" content="Real-time chat rooms on PulseRoom." />
   <link rel="stylesheet" href="/app/style.css" />
   <style>
     /* ── App shell ───────────────────────────────────────────────── */
-    body { display: flex; height: 100vh; overflow: hidden; }
+    body {
+      display: flex;
+      height: 100vh;          /* old browsers */
+      height: 100dvh;         /* modern — excludes mobile browser chrome */
+      height: var(--real-vh, 100dvh); /* JS-set exact visible height */
+      overflow: hidden;
+    }
 
     /* ── Sidebar ─────────────────────────────────────────────────── */
     #sidebar {
@@ -250,11 +256,14 @@
     /* input bar */
     .chat-input-bar {
       padding: 12px 20px 14px;
+      /* Safe area for phones with home indicator (iPhone X+, Android gesture nav) */
+      padding-bottom: max(14px, calc(14px + env(safe-area-inset-bottom)));
       border-top: 1px solid var(--border);
       display: flex;
       align-items: center;
       gap: 10px;
       flex-shrink: 0;
+      background: var(--bg); /* ensure it's not transparent over messages */
     }
     #msg-input {
       flex: 1;
@@ -595,6 +604,16 @@
     // ── Auth guard ────────────────────────────────────────────────
     const token = localStorage.getItem('pr_token');
     if (!token) window.location.href = '/app/index.html';
+
+    // ── Viewport height fix for mobile browsers ───────────────────
+    // Mobile browsers shrink the visible area due to address/nav bars.
+    // We set --real-vh so layouts using it always fill the visible screen.
+    function setVH() {
+      document.documentElement.style.setProperty('--real-vh', window.innerHeight + 'px');
+    }
+    setVH();
+    window.addEventListener('resize', setVH);
+    window.addEventListener('orientationchange', () => setTimeout(setVH, 200));
 
     // ── State ─────────────────────────────────────────────────────
     let currentUser   = null;
