@@ -7,36 +7,49 @@ from loguru import logger
 from app.websockets.auth import get_current_user_ws
 from uuid import UUID
 from app.services.room_service import is_room_member
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.api.v1.auth import router as auth_router
 from app.api.v1.room import router as rooms_router
-from redis.asyncio import from_url
+from redis.asyncio import BlockingConnectionPool, Redis
 from contextlib import asynccontextmanager
 import app.core.redis as redis_module
 from app.presence.redis_presence import add_or_refresh_user_presence, remove_user_presence
 from sqlalchemy import text
 from app.core.redis import get_redis
-from app.db.session import AsyncSessionLocal, get_db
+from app.db.session import AsyncSessionLocal, get_session_factory
 import json
 from app.presence.typing import set_typing_indicator
 from app.pubsub.publisher import publish_message
-from app.pubsub.subscriber import ensure_room_subscriber, stop_room_subscriber
+from app.pubsub.subscriber import (
+    ensure_room_subscriber,
+    start_subscriber,
+    stop_room_subscriber,
+    stop_subscriber,
+)
 from app.services.message_service import save_message, get_recent_messages, get_messages_since
 from app.core.rate_limit import is_rate_limited
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     try:
-        redis_module.redis_client = from_url(
-            settings.REDIS_URL,
-            decode_responses=True,
+        # Blocking pool: under a burst, commands wait briefly for a free connection
+        # instead of failing immediately with MaxConnectionsError.
+        redis_module.redis_client = Redis(
+            connection_pool=BlockingConnectionPool.from_url(
+                settings.REDIS_URL,
+                decode_responses=True,
+                max_connections=settings.REDIS_MAX_CONNECTIONS,
+                timeout=5,
+            )
         )
         await redis_module.redis_client.ping()
         logger.info("Redis connected")
+        await start_subscriber(manager)
     except Exception as e:
         logger.warning(f"Redis unavailable at startup - cache disabled {e}")
     yield
 
+    await stop_subscriber()
     if redis_module.redis_client:
         await redis_module.redis_client.aclose()
 
@@ -122,22 +135,31 @@ async def get():
 async def websocket_endpoint(
     websocket: WebSocket,
     room_id: UUID,
-    db: AsyncSession = Depends(get_db),
+    session_factory: async_sessionmaker[AsyncSession] = Depends(get_session_factory),
 ):
-    await handle_websocket(websocket, room_id, db)
+    await handle_websocket(websocket, room_id, session_factory)
 
 
-async def handle_websocket(websocket: WebSocket, room_id: UUID, db: AsyncSession):
+async def handle_websocket(
+    websocket: WebSocket,
+    room_id: UUID,
+    session_factory: async_sessionmaker[AsyncSession],
+):
+    # A WebSocket can stay open for hours, so it must not hold a pooled DB connection
+    # for its whole lifetime (that capped each instance at pool_size + max_overflow
+    # = 15 concurrent sockets). Each DB operation below opens and closes its own
+    # short session instead.
     if redis_module.redis_client is None:
         await websocket.close(code=1013)
         return
 
-    user = await get_current_user_ws(websocket, db)
-    if user is None:
-        return
-    if not await is_room_member(db, room_id, user.id):
-        await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
-        return
+    async with session_factory() as db:
+        user = await get_current_user_ws(websocket, db)
+        if user is None:
+            return
+        if not await is_room_member(db, room_id, user.id):
+            await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+            return
     
     # Check for last_seen_message_id in query parameters
     last_seen_str = websocket.query_params.get("last_seen_message_id")
@@ -149,15 +171,19 @@ async def handle_websocket(websocket: WebSocket, room_id: UUID, db: AsyncSession
             logger.warning(f"Invalid UUID for last_seen_message_id: {last_seen_str}")
             pass
             
-    ensure_room_subscriber(room_id, manager)
+    if not await ensure_room_subscriber(room_id):
+        await websocket.close(code=1013)
+        return
     await manager.connect(websocket, room_id)
     await websocket.send_text(f"Connected as {user.name}")
     
+    # Subscribed above before reading history, so nothing falls in between.
     # Use get_messages_since if we have a valid last_seen_id
-    if last_seen_id:
-        recent = await get_messages_since(db, room_id, last_seen_id, limit=50)
-    else:
-        recent = await get_recent_messages(db, room_id, limit=50)
+    async with session_factory() as db:
+        if last_seen_id:
+            recent = await get_messages_since(db, room_id, last_seen_id, limit=50)
+        else:
+            recent = await get_recent_messages(db, room_id, limit=50)
         
     for msg in recent:
         sender_name = msg.sender.name if msg.sender else str(msg.sender_id)
@@ -229,7 +255,8 @@ async def handle_websocket(websocket: WebSocket, room_id: UUID, db: AsyncSession
                     }))
                     continue
 
-                saved_msg = await save_message(db, room_id, user.id, content)
+                async with session_factory() as db:
+                    saved_msg = await save_message(db, room_id, user.id, content)
                 
                 # Prepare payload
                 payload = {
@@ -256,7 +283,7 @@ async def handle_websocket(websocket: WebSocket, room_id: UUID, db: AsyncSession
             "content": f"{user.name} left the chat"
         }))
         if room_id not in manager.active_connections:  
-            stop_room_subscriber(room_id)
+            await stop_room_subscriber(room_id)
 
 
 def create_app() -> FastAPI:

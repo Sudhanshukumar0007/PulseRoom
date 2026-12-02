@@ -6,7 +6,9 @@ engine = create_async_engine(
     settings.DATABASE_URL,
     echo = settings.DEBUG,
     future = True,
-    pool_pre_ping = True
+    pool_pre_ping = True,
+    pool_size = settings.DB_POOL_SIZE,
+    max_overflow = settings.DB_MAX_OVERFLOW,
 )
 
 AsyncSessionLocal = async_sessionmaker(
@@ -15,6 +17,11 @@ AsyncSessionLocal = async_sessionmaker(
     expire_on_commit = False,
     autoflush = False
 )
+
+def get_session_factory() -> async_sessionmaker[AsyncSession]:
+    """Dependency for long-lived handlers (WebSockets) that open a short session per
+    DB operation instead of holding one pooled connection for the whole socket."""
+    return AsyncSessionLocal
 
 async def get_db()->AsyncGenerator[AsyncSession,None]:
     async with AsyncSessionLocal() as session:

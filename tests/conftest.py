@@ -8,7 +8,7 @@ from sqlalchemy.pool import NullPool
 
 from app.main import app
 from app.core.config import settings
-from app.db.session import get_db
+from app.db.session import get_db, get_session_factory
 
 # dedicated test engine -- NullPool avoids the cross-event-loop connection reuse bug
 test_engine = create_async_engine(settings.DATABASE_URL, poolclass=NullPool)
@@ -25,6 +25,8 @@ async def _override_get_db():
 
 # swap the REST dependency for the whole test session
 app.dependency_overrides[get_db] = _override_get_db
+# the WebSocket endpoint opens its own short sessions from a factory
+app.dependency_overrides[get_session_factory] = lambda: TestSessionLocal
 
 
 @pytest_asyncio.fixture(scope="function")

@@ -77,6 +77,41 @@ Redis
 
 For horizontal scaling, each app instance keeps only its own local WebSocket connections in memory. When a message or room event is produced, the app publishes it to Redis. Every active instance subscribed to that room receives the event and forwards it to its local WebSocket clients.
 
+Each instance uses **one** Redis Pub/Sub connection for all rooms: it subscribes to a room's channel when the first local user joins and unsubscribes when the last one leaves. A single listener routes messages into per-room queues, so message order is kept per room and one slow client only delays its own room. WebSocket handlers do not hold a database connection while idle; each DB operation (auth, history, saving a message) opens a short session from the pool.
+
+## Performance
+
+Measured with [`scripts/loadtest.py`](scripts/loadtest.py) against the two-instance Docker Compose stack (2 app instances, PostgreSQL 16, Redis 7). Every message goes through the real path: WebSocket → rate limit → PostgreSQL insert → Redis Pub/Sub → fan-out to every room member on both instances.
+
+| Metric | Result |
+|---|---|
+| Concurrent authenticated WebSockets | **10,000** across 2 instances, 100% connected, 100% fan-out delivery (highest level tested) |
+| End-to-end message latency, 100 msgs/s in / 1,000 deliveries/s out | **p50 12 ms, p95 21–24 ms**, 100% delivered and persisted |
+| End-to-end message latency, 250 msgs/s in / 2,500 deliveries/s out | **p50 20 ms**, p95 390 ms, 100% delivered and persisted |
+| Cross-instance vs same-instance latency | Same within ~1 ms at p50 (Redis hop is not the bottleneck) |
+| Reconnect replay (`last_seen_message_id`), reconnecting to the *other* instance | **100/100** trials, **2,700/2,700** missed messages recovered, **0** duplicates, catch-up p50 52 ms / p95 85 ms |
+| Sustained connection ramp | ~150–230 new authenticated connections/s |
+
+**Before / after the connection-handling fixes**
+
+| | Before | After |
+|---|---|---|
+| Max concurrent WebSockets (2 instances) | **30**: each socket held a pooled DB connection for its whole life, so SQLAlchemy's default pool (5 + 10 overflow) capped each instance at 15 and the 31st connection timed out | **10,000+** (not the limit, just the highest level tested) |
+| Rooms with working fan-out per instance | **~100**: one dedicated Redis connection per room hit redis-py's 100-connection cap, and later rooms silently received nothing | Unbounded by connections: one shared Pub/Sub connection per instance |
+
+**Where it saturates.** At 500 msgs/s in (~5,000 deliveries/s out) both app processes reach ~100% CPU and latency climbs to seconds. Each instance is a single Uvicorn worker, so throughput scales by adding instances behind Redis Pub/Sub, not by tuning one process.
+
+**Test environment.** Docker Desktop on Windows 11 (WSL2), 8 vCPU and ~3.7 GiB RAM for Docker, shared by the app instances, Postgres, Redis and the load generator. Each app instance is one Uvicorn process. The load generator runs inside the Compose network so host port-forwarding doesn't add latency. Numbers on dedicated hardware will differ. Treat these as a reproducible baseline, not a production SLA.
+
+**Reproduce:**
+
+```bash
+docker compose up -d --build
+docker compose run --rm --no-deps -v ./scripts:/app/scripts app1     uv run python scripts/loadtest.py all --out /app/scripts/results.json
+```
+
+Scenarios can also be run individually: `connections` (`--levels 100,1000,10000`), `latency` (`--rooms`, `--latency-room-size`, `--interval`, `--duration`) and `replay` (`--trials`). Keep `--interval` at 2 s or more, or the per-user rate limit (10 messages per 10 s) will reject messages and skew the latency numbers.
+
 ## Tech Stack
 
 - FastAPI
@@ -107,6 +142,7 @@ app/
 
 migrations/            Alembic migration environment and revisions
 tests/                 HTTP and WebSocket integration tests
+scripts/loadtest.py    load test: concurrency, latency/throughput, reconnect replay
 docker-compose.yml     Local Postgres + Redis + two app instances
 Dockerfile             App container image
 ```
@@ -132,6 +168,14 @@ ALGORITHM=HS256
 ACCESS_TOKEN_EXPIRE_MINUTES=15
 REFRESH_TOKEN_EXPIRE_TIME=7
 DEBUG=false
+```
+
+Optional tuning (defaults shown). These are per app instance: keep `instances × (DB_POOL_SIZE + DB_MAX_OVERFLOW)` below PostgreSQL's `max_connections`.
+
+```env
+DB_POOL_SIZE=10
+DB_MAX_OVERFLOW=10
+REDIS_MAX_CONNECTIONS=100
 ```
 
 Do not commit `.env`. It is ignored by git and excluded from Docker builds.
@@ -385,7 +429,7 @@ For Render:
 - Set `REDIS_URL` to the Redis service URL.
 - Set `SECRET_KEY` to a strong generated secret.
 - Set `DEBUG=false`.
-- The container now applies Alembic migrations before starting Uvicorn, so schema setup is not dependent on a separate dashboard step.
+- The container now applies Alembic migrations before starting Uvicorn, so schema setup is not dependent on a separate dashboard step.and
 - If your platform supports a pre-deploy command, keeping `uv run alembic upgrade head` there is still fine as an extra safety check.
 
 If using Render auto-deploy, choose "After CI Checks Pass" once GitHub Actions is green.
